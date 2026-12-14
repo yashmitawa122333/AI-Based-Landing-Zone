@@ -33,6 +33,7 @@ pages = {
     ],
     "Mission": [
         st.Page("ui/pages/landing_map.py", title="Landing Map", icon="🗺️"),
+        st.Page("ui/pages/flight_sim.py", title="Flight Simulator", icon="🚁"),
     ],
 }
 

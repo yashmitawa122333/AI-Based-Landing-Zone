@@ -34,7 +34,9 @@ def feature_sliders(ref: pd.DataFrame, base: dict, key: str) -> dict:
     for f in FEATURES:
         lo, hi = FEATURE_RANGES[f]
         pad = 0.1 * float(ref[f].std())
-        lo, hi = max(lo, float(ref[f].min()) - pad), min(hi, float(ref[f].max()) + pad)
+        d_lo, d_hi = max(lo, float(ref[f].min()) - pad), min(hi, float(ref[f].max()) + pad)
+        if d_hi > d_lo:  # constant columns (e.g. slope on real photos) keep the full physical range
+            lo, hi = d_lo, d_hi
         vals[f] = st.slider(FEATURE_INFO[f]["name"], float(lo), float(hi), float(np.clip(base[f], lo, hi)),
                             help=FEATURE_INFO[f]["safety"], key=f"insp_{f}_{key}")
     return vals

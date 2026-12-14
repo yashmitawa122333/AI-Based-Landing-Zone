@@ -114,3 +114,25 @@ def reference_data() -> pd.DataFrame:
     name = st.session_state.get("model_ds") or ORIGINAL_DATASET.name
     df, _ = D.validate_and_clean(get_dataset(dataset_paths().get(name, ORIGINAL_DATASET)))
     return df
+
+
+# --- sites -----------------------------------------------------------------------
+def pick_site(tiles: pd.DataFrame, key: str, container=st) -> tuple[pd.DataFrame, str | None]:
+    """If a dataset holds several sites (e.g. one per real photo), let the user choose one.
+
+    Returns the tiles of the chosen site and its site_id (None for single-site data).
+    """
+    if "site_id" not in tiles or tiles["site_id"].nunique() <= 1:
+        sid = str(tiles["site_id"].iloc[0]) if "site_id" in tiles and len(tiles) else None
+        return tiles, sid
+    ids = sorted(tiles["site_id"].astype(str).unique())
+    sid = container.selectbox(f"Site / photo ({len(ids)} available)", ids, key=key)
+    return tiles[tiles["site_id"].astype(str) == sid].reset_index(drop=True), sid
+
+
+def site_background(site_id: str | None, width: int, height: int):
+    """Original photo for real-image sites (None for simulated sites)."""
+    if site_id is None:
+        return None
+    from lzsafe.realdata import site_image
+    return site_image(site_id, width, height)

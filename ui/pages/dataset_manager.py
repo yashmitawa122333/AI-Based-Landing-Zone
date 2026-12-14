@@ -5,6 +5,8 @@ import pandas as pd
 import streamlit as st
 
 from lzsafe import data as D
+from lzsafe import model as M
+from lzsafe import realdata as R
 from lzsafe import synth
 from lzsafe.config import DATA_DIR, FEATURE_INFO, FEATURE_RANGES, FEATURES, LABEL, ORIGINAL_DATASET
 from ui import charts, state
@@ -98,6 +100,71 @@ def tab_generate() -> None:
         _save(site, DATA_DIR / fname, f"Saved {fname}. Use it in Landing Map, or as training data.")
 
 
+def tab_real_images() -> None:
+    st.markdown(f"""
+Turn **real drone photos with semantic masks** into a tile dataset (one site per photo).
+
+1. Request the *Semantic Drone Dataset* from TU Graz: [{R.DATASET_URL}]({R.DATASET_URL}).
+   Their form includes a licence: **non-commercial use, cite the dataset, do not redistribute.**
+2. Unzip it into `{R.RAW_DIR.relative_to(R.DATA_DIR.parent)}` (any sub-folder layout works; photos are matched to
+   mask PNGs with the same file name). Other datasets work too if they follow the same pattern.
+3. Build the dataset below, then **train a model on it**: features measured on photos differ from the capstone
+   numbers, so a capstone-trained model does not transfer well.
+
+The raw photos and the derived CSV are git-ignored so they are never committed or shared.
+""")
+    c = st.columns(4)
+    root = Path(c[0].text_input("Dataset folder", str(R.RAW_DIR)))
+    tile_px = c[1].select_slider("Tile size (px at working resolution)", [32, 48, 64, 96, 128], 64)
+    work_px = c[2].select_slider("Working resolution (longer side, px)", [600, 900, 1200, 1800, 2400], 1200)
+    max_images = c[3].number_input("Max photos (0 = all)", 0, 10_000, 40)
+    c = st.columns(3)
+    safe_min = c[0].slider("Tile is safe if landable surface ≥", 0.5, 1.0, 0.85, 0.05,
+                           help="Landable = paved area, dirt, grass, gravel.")
+    harmonize = c[1].checkbox("Map features onto capstone scale", True,
+                              help="Quantile-match image texture features to the capstone distributions.")
+    train_after = c[2].checkbox("Train a model on the result", True)
+
+    if not root.exists():
+        st.info(f"Folder `{root}` not found yet. Download and unzip the dataset there first.")
+        return
+    pairs = R.find_pairs(root)
+    st.write(f"Found **{len(pairs)}** photo/mask pairs.")
+    if not pairs or not st.button("📷 Build real-image dataset", type="primary"):
+        return
+
+    bar = st.progress(0.0, "Starting...")
+    settings = R.ImportSettings(tile_px=int(tile_px), work_px=int(work_px), max_images=int(max_images) or None,
+                                safe_surface_min=float(safe_min), harmonize=harmonize)
+    ref, _ = D.validate_and_clean(state.get_dataset(ORIGINAL_DATASET))
+    try:
+        res = R.build_dataset(root, settings, ref,
+                              progress=lambda i, n, name: bar.progress(i / n, f"{i + 1}/{n}: {name}"))
+    except Exception as e:
+        bar.empty()
+        st.error(str(e))
+        return
+    bar.progress(1.0, "Done")
+    R.save_result(res)
+    state.data_changed()
+    for w in res.warnings:
+        st.warning(w)
+    t = res.tiles
+    st.success(f"Saved {len(t):,} tiles from {t.site_id.nunique()} photos to `{R.REAL_DATASET.name}` "
+               f"({t.label.mean():.0%} safe).")
+    st.dataframe(t.groupby("terrain").agg(tiles=("label", "size"), safe_share=("label", "mean")).round(2)
+                 .sort_values("tiles", ascending=False), width="stretch")
+    if train_after:
+        tm = state.train_model(D.dataset_fingerprint(t), "Gradient Boosting", 0.3, 42, 0.10, False, t)
+        state.set_model(tm, R.REAL_DATASET.name)
+        m = tm.metrics()
+        st.success(f"Trained Gradient Boosting on the real tiles: ROC-AUC {m['roc_auc']:.3f}, "
+                   f"false-safe rate {m['false_safe_rate']:.0%} at threshold {tm.threshold:.2f}. "
+                   "It is now the active model (Landing Map and Flight Simulator use it).")
+        st.caption("Note: tiles from the same photo are correlated, so a random split is optimistic. "
+                   "For a strict estimate hold out whole photos.")
+
+
 def tab_versions(path: Path) -> None:
     versions = D.list_versions(path.stem)
     if not versions:
@@ -130,8 +197,9 @@ metric_row([
 with st.expander("Validation report", expanded=bool(report.errors)):
     st.code(report.as_text())
 
-t_edit, t_up, t_add, t_gen, t_ver = st.tabs(["✏️ View & edit", "⬆️ Upload / merge", "➕ Add tile",
-                                              "🗺️ Generate survey site", "🕓 Versions"])
+t_edit, t_up, t_add, t_gen, t_real, t_ver = st.tabs(["✏️ View & edit", "⬆️ Upload / merge", "➕ Add tile",
+                                                      "🗺️ Generate survey site", "📷 Import real drone images",
+                                                      "🕓 Versions"])
 with t_edit:
     tab_edit(df, name, path)
 with t_up:
@@ -140,5 +208,7 @@ with t_add:
     tab_add_tile(df, path)
 with t_gen:
     tab_generate()
+with t_real:
+    tab_real_images()
 with t_ver:
     tab_versions(path)

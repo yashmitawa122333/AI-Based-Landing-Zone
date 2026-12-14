@@ -21,8 +21,8 @@ def diverging_scale(mid: float):
 
 
 def _map_axes(fig, x_title="x (west → east)", y_title="y (north → south)"):
-    fig.update_yaxes(autorange="reversed", scaleanchor="x", title=y_title)
-    fig.update_xaxes(title=x_title)
+    fig.update_yaxes(autorange="reversed", scaleanchor="x", title=y_title, showgrid=False, zeroline=False)
+    fig.update_xaxes(title=x_title, showgrid=False, zeroline=False)
     return fig
 
 
@@ -229,4 +229,85 @@ def sensitivity(grid, proba, feature: str, current: float, threshold: float):
     fig.add_vline(x=current, line_color=INK)
     fig.update_layout(**CHART, height=330, yaxis_range=[0, 1], xaxis_title=feature, yaxis_title="P(safe)",
                       title=f"How P(safe) responds to {feature}")
+    return fig
+
+
+# --- real-photo backgrounds -----------------------------------------------------------
+def add_background(fig, image, width: float, height: float, opacity: float = 1.0):
+    """Stretch a photo under a map whose axes run from -0.5 to width/height - 0.5."""
+    if image is None:
+        return fig
+    fig.add_layout_image(dict(source=image, xref="x", yref="y", x=-0.5, y=-0.5, sizex=width, sizey=height,
+                              sizing="stretch", opacity=opacity, layer="below", yanchor="top"))
+    return fig
+
+
+# --- flight simulator -------------------------------------------------------------------
+UNKNOWN_BG = "#e7e7e7"
+
+
+def sim_frame(frame, path_xy, W: int, H: int, cell: int, safe_threshold: float, background=None):
+    """One frame of the live simulation: belief map + drone, footprint, target, intruder."""
+    fig = go.Figure(go.Heatmap(
+        z=frame.belief, x=np.arange(W), y=np.arange(H), colorscale=diverging_scale(safe_threshold),
+        zmin=0, zmax=1, opacity=0.6 if background is not None else 1.0,
+        colorbar=dict(title="belief<br>P(safe)", thickness=12),
+        hovertemplate="tile (%{x},%{y})<br>belief %{z:.2f}<extra></extra>"))
+    add_background(fig, background, W, H)
+
+    r = frame.footprint
+    fig.add_shape(type="circle", x0=frame.x - r, x1=frame.x + r, y0=frame.y - r, y1=frame.y + r,
+                  line=dict(color=INK, width=1.5, dash="dot"))
+    for i, c in enumerate(([frame.target] if frame.target else []) + frame.fallbacks):
+        fig.add_shape(type="rect", x0=c[0] * cell - 0.5, x1=(c[0] + 1) * cell - 0.5,
+                      y0=c[1] * cell - 0.5, y1=(c[1] + 1) * cell - 0.5,
+                      line=dict(color=INK, width=3 if i == 0 else 1.5, dash="solid" if i == 0 else "dash"))
+    if len(path_xy) > 1:
+        px_, py_ = zip(*path_xy)
+        fig.add_trace(go.Scatter(x=px_, y=py_, mode="lines", line=dict(color=INK, width=2), hoverinfo="skip"))
+    if frame.intruder is not None:
+        fig.add_trace(go.Scatter(x=[frame.intruder[0]], y=[frame.intruder[1]], mode="markers+text",
+                                 marker=dict(symbol="x", size=16, color=UNSAFE_COLOR, line=dict(width=2, color="white")),
+                                 text=["person"], textposition="top center", hoverinfo="text"))
+    fig.add_trace(go.Scatter(x=[frame.x], y=[frame.y], mode="markers+text",
+                             marker=dict(symbol="triangle-up", size=10 + frame.alt / 4, color=INK,
+                                         line=dict(color="white", width=2)),
+                             text=[f"{frame.alt:.0f} m"], textposition="bottom center", hoverinfo="skip"))
+    fig.update_layout(**{**CHART, "margin": dict(l=10, r=10, t=10, b=10)}, height=520, showlegend=False,
+                      plot_bgcolor=UNKNOWN_BG, uirevision="sim")
+    fig.update_xaxes(range=[-0.5, W - 0.5], showgrid=False, title=None)
+    fig.update_yaxes(range=[H - 0.5, -0.5], showgrid=False, scaleanchor="x", title=None)
+    return fig
+
+
+def sim_trajectory_3d(frames, ground: np.ndarray | None, W: int, H: int, tile_m: float):
+    """3-D view of the flight path over the terrain (elevation if known, else flat)."""
+    g = ground if ground is not None else np.zeros((H, W))
+    g = g - np.nanmin(g)
+    xs = np.array([f.x for f in frames])
+    ys = np.array([f.y for f in frames])
+    gz = g[np.clip(np.round(ys).astype(int), 0, H - 1), np.clip(np.round(xs).astype(int), 0, W - 1)]
+    zs = gz + np.array([f.alt for f in frames])
+    final = frames[-1].belief
+    fig = go.Figure([
+        go.Surface(x=np.arange(W) * tile_m, y=np.arange(H) * tile_m, z=g, surfacecolor=np.nan_to_num(final, nan=0.5),
+                   colorscale=diverging_scale(0.5), cmin=0, cmax=1, opacity=0.9, showscale=False,
+                   hovertemplate="ground<extra></extra>"),
+        go.Scatter3d(x=xs * tile_m, y=ys * tile_m, z=zs, mode="lines", line=dict(color=INK, width=6),
+                     customdata=np.stack([[f.t for f in frames], [f.phase for f in frames]], -1),
+                     hovertemplate="t=%{customdata[0]}s %{customdata[1]}<br>alt %{z:.0f} m<extra></extra>"),
+        go.Scatter3d(x=[xs[-1] * tile_m], y=[ys[-1] * tile_m], z=[zs[-1]], mode="markers",
+                     marker=dict(size=6, color=INK), hoverinfo="skip"),
+    ])
+    fig.update_layout(**CHART, height=520, showlegend=False, title="Flight path over terrain (colour = final belief)",
+                      scene=dict(xaxis_title="x (m)", yaxis_title="y (m)", zaxis_title="height (m)",
+                                 yaxis=dict(autorange="reversed"), aspectmode="manual",
+                                 aspectratio=dict(x=1.5, y=1.5 * H / W, z=0.5)))
+    return fig
+
+
+def sim_altitude(frames):
+    fig = go.Figure(go.Scatter(x=[f.t for f in frames], y=[f.alt for f in frames], mode="lines",
+                               line=dict(color=SAFE_COLOR, width=2), name="altitude"))
+    fig.update_layout(**CHART, height=260, title="Altitude profile", xaxis_title="time (s)", yaxis_title="m")
     return fig

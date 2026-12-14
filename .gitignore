@@ -1,1 +1,13 @@
 .venv
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Real drone data: TU Graz licence forbids redistribution (raw photos and derived tiles)
+data/raw/
+data/real_drone_tiles.csv
+data/real_drone_sites.json
+
+# Local artefacts
+models/

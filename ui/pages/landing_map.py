@@ -88,14 +88,14 @@ if not sites:
     st.warning("No dataset with x/y coordinates. Generate one in Dataset Manager.")
     st.stop()
 
-c = st.columns([2, 2, 1, 1])
-site_name = c[0].selectbox("Survey site", list(sites), index=state.index_of(sites, st.session_state.site_ds))
-scenario = c[1].selectbox("Scenario (what-if)", list(S.SCENARIOS))
-intensity = c[2].slider("Intensity", 0.0, 2.0, 1.0, 0.1, disabled=scenario.startswith("Nominal"))
-cell = c[3].slider("Cell size (tiles)", 1, 8, 3)
+c = st.columns([2, 2, 2, 1, 1])
+site_name = c[0].selectbox("Survey dataset", list(sites), index=state.index_of(sites, st.session_state.site_ds))
 st.session_state.site_ds = site_name
-
 tiles, _ = D.validate_and_clean(state.get_dataset(sites[site_name]), require_label=False)
+tiles, site_id = state.pick_site(tiles, "map_site", c[1])
+scenario = c[2].selectbox("Scenario (what-if)", list(S.SCENARIOS))
+intensity = c[3].slider("Intensity", 0.0, 2.0, 1.0, 0.1, disabled=scenario.startswith("Nominal"))
+cell = c[4].slider("Cell size (tiles)", 1, 8, 3)
 tiles = S.apply_scenario(tiles, scenario, intensity)
 policy = policy_controls(tm.threshold, int(tiles.x.max()) + 1, int(tiles.y.max()) + 1)
 
@@ -107,7 +107,13 @@ plan = S.plan_landing(cells, policy["drone"], cell, policy["max_range"], min_sep
 summary_cards(cells, scored)
 left, right = st.columns([3, 2])
 with left:
-    st.plotly_chart(charts.strategy_map(cells, plan, policy["drone"], cell), width="stretch")
+    fig = charts.strategy_map(cells, plan, policy["drone"], cell)
+    W, H = int(tiles.x.max()) + 1, int(tiles.y.max()) + 1
+    photo = state.site_background(site_id, W, H)
+    if photo is not None and st.toggle("Show drone photo under the map", True):
+        fig.update_traces(opacity=0.55, selector=dict(type="heatmap"))
+        charts.add_background(fig, photo, W / cell, H / cell)
+    st.plotly_chart(fig, width="stretch")
 with right:
     mission_plan(plan, cells, site_name)
 detail_tabs(scored, cells, policy, cell)
